@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import InkCanvas from './components/InkCanvas';
+import InputCalibration from './components/InputCalibration';
 import PdfView, { loadPdf, type PdfDoc } from './components/PdfView';
 import SidePanel, { PRESET_PENS } from './components/SidePanel';
 import { eraseAreaAt, eraseStrokeAt } from './lib/ink';
@@ -58,8 +59,14 @@ export default function App() {
           ...saved,
           // 舊版浮動工具列的收合狀態遷移到右側面板
           panelCollapsed: saved.panelCollapsed ?? saved.toolbarCollapsed ?? false,
-          // 舊版 fingerMode 已廢除（手指永遠是點擊）；mouseDraw 缺值用預設開
-          mouseDraw: saved.mouseDraw ?? defaultState.mouseDraw,
+          // 舊版 fingerMode 已廢除（手指永遠是點擊）。
+          // mouseDraw：0.1.3 起預設關（滑鼠跟手指一樣是點擊）；0.1.2 以前
+          // 預設開且已存進狀態檔，首次載入一次性翻成關，之後照使用者切換的值。
+          mouseDraw:
+            saved.mouseDrawMigrated === true ? (saved.mouseDraw ?? false) : false,
+          mouseDrawMigrated: true,
+          tapAdvanceInkPage: saved.tapAdvanceInkPage ?? true,
+          inputProfiles: saved.inputProfiles ?? {},
           pageByMode: { ...defaultState.pageByMode, ...(saved.pageByMode ?? {}) },
         };
         delete merged.fingerMode;
@@ -185,8 +192,10 @@ export default function App() {
   // source: 'hotkey' = 全域快捷鍵（主程序已去抖動，這裡再擋一層）；
   //         'key' = renderer keydown 備援；'ui' = 面板按鈕（連點是故意的，不擋）。
   // 一次按鍵只翻一頁：鍵盤來源 250ms 內的重複訊號一律忽略。
+  // inkOnly：只切墨跡頁、不送鍵。手指輕點已用合成點擊讓 PowerPoint 前進，
+  // 墨跡頁跟著 +1 就好，再送 PageDown 會多翻一頁。
   const goPage = useCallback(
-    (delta: 1 | -1, source: 'hotkey' | 'key' | 'ui' = 'ui') => {
+    (delta: 1 | -1, source: 'hotkey' | 'key' | 'ui' = 'ui', inkOnly = false) => {
       const now = Date.now();
       if (source !== 'ui') {
         if (now - lastKeyPageAtRef.current < 250) return;
@@ -207,7 +216,7 @@ export default function App() {
         ...prev,
         pageByMode: { ...prev.pageByMode, [mode]: next },
       }));
-      if (mode === 'overlay') {
+      if (mode === 'overlay' && !inkOnly) {
         lastSendKeyAtRef.current = Date.now();
         window.inkboard.sendPageKey(delta === 1 ? 'next' : 'prev');
       }
@@ -335,6 +344,7 @@ export default function App() {
         tailColor={state.tailColor}
         width={state.width}
         mouseDraw={state.mouseDraw}
+        inputProfiles={state.inputProfiles}
         passThrough={passThrough}
         onStrokeComplete={(stroke) => setPageStrokes(pageKey, [...strokes, stroke])}
         onErase={handleErase}
@@ -343,6 +353,9 @@ export default function App() {
           // PDF/圖片模式底下是 InkBoard 自己的文件，不往下點。
           if (stateRef.current.docMode === 'overlay') {
             window.inkboard.synthesizeClick(x, y);
+            // 點擊已讓 PowerPoint 前進（播動畫或下一頁），墨跡頁跟著 +1
+            // 才不會錯位；只切墨跡頁、不送 PageDown（送了會多翻一頁）。
+            if (stateRef.current.tapAdvanceInkPage) goPage(1, 'ui', true);
           }
         }}
       />
@@ -387,7 +400,7 @@ export default function App() {
       />
 
       {panel === 'settings' && (
-        <div ref={sheetRef} className="panel sheet">
+        <div ref={sheetRef} className="panel sheet settings-sheet">
           <h3>設定</h3>
           <label>
             筆尖顏色
@@ -443,11 +456,25 @@ export default function App() {
               onChange={(e) => patch({ mouseDraw: e.target.checked })}
             />
           </label>
+          <label>
+            手指點按後墨跡頁跟著下一頁
+            <input
+              type="checkbox"
+              checked={state.tapAdvanceInkPage}
+              onChange={(e) => patch({ tapAdvanceInkPage: e.target.checked })}
+            />
+          </label>
           <p className="hint">
             筆尖書寫、手指輕點是一般滑鼠點擊（點投影片連結、按鈕）、
             手掌（大面積接觸或三指）是範圍板擦；筆書寫時觸控一律忽略，防誤觸。
-            「滑鼠書寫」關閉時，滑鼠輕點跟手指一樣變成點擊下層程式。
+            滑鼠預設跟手指一樣是點擊；開啟「滑鼠書寫」才改成書寫。
+            手指點按讓 PowerPoint 前進後，墨跡頁預設跟著下一頁保持對齊；
+            若點按多半只是播投影片內的動畫，可關閉此項（或點完按 ← 把墨跡頁切回來）。
           </p>
+          <InputCalibration
+            profiles={state.inputProfiles}
+            onChange={(inputProfiles) => patch({ inputProfiles })}
+          />
           <button className="tool-btn" onClick={() => setPanel('none')}>
             關閉
           </button>
@@ -464,7 +491,9 @@ export default function App() {
             <li><b>Ctrl+Shift+T</b>：右側面板收合到最右邊 / 展開（也可點右緣把手）</li>
             <li><b>Ctrl+Shift+Z</b>：復原；<b>Ctrl+Shift+E</b>：板擦開關；<b>Ctrl+Shift+B</b>：黑板反色開關</li>
             <li>面板上紅 / 橘 / 白三支預設筆一點就選；翻筆用筆尾書寫 = 筆尾顏色，硬體不支援時按住 Alt 或滑鼠右鍵拖曳</li>
-            <li>筆尖書寫、手指輕點是一般滑鼠點擊（點投影片連結、按鈕）、手掌壓上畫面 = 板擦；手指拖曳不做事。墨跡依頁保存，翻回去還在，關掉重開也在</li>
+            <li>筆尖書寫、手指輕點是一般滑鼠點擊（點投影片連結、按鈕）、手掌壓上畫面 = 板擦；手指拖曳不做事。滑鼠預設跟手指一樣是點擊（設定可改書寫）。墨跡依頁保存，翻回去還在，關掉重開也在</li>
+            <li>手指點按讓投影片前進後，墨跡頁會跟著下一頁；若那一下只是播投影片內動畫、墨跡頁跑掉，按 ← 切回來，或在設定關閉「手指點按後墨跡頁跟著下一頁」</li>
+            <li>手指感應不準、筆尾抓不到：到設定「輸入校正」逐項校正手指/筆尖/筆尾/手掌，校正一次就記得，之後照校正結果分類</li>
           </ul>
           <button className="tool-btn" onClick={() => setPanel('none')}>
             關閉
