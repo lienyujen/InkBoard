@@ -17,15 +17,24 @@
 
 InkBoard 不自己渲染 PPT 檔案，兩種用法：
 
-1. **覆蓋模式（推薦，動畫照播）**：先用 PowerPoint 開始投影片放映，再啟動 InkBoard。書寫模式直接在投影片上寫；要播動畫或點連結，按 `Ctrl+Shift+D` 切穿透模式操作 PowerPoint，再切回來寫。翻頁按 `Ctrl+Shift+→/←` 或工具列翻頁鍵，InkBoard 會同步切換墨跡頁，並送 PageDown/PageUp 給 PowerPoint。
+1. **覆蓋模式（推薦，動畫照播）**：先用 PowerPoint 開始投影片放映，再啟動 InkBoard。書寫模式直接在投影片上寫；要播動畫或點連結，按 `Ctrl+Shift+D` 切穿透模式操作 PowerPoint，再切回來寫。翻頁直接按方向鍵 `→`/`↓`（下一頁）、`←`/`↑`（上一頁），或工具列翻頁鍵，InkBoard 會同步切換墨跡頁，並送 PageDown/PageUp 給 PowerPoint。
 2. **匯入圖片/PDF**：在 PowerPoint 把投影片匯出成圖片（檔案 → 匯出 → 變更檔案類型 → PNG/JPEG）或 PDF，再用 InkBoard「投影片圖」或「開 PDF」開啟。這個模式沒有動畫，但墨跡與頁面完全對齊、不怕跑位。
 
-## 快捷鍵（全域，視窗未聚焦也能用）
+## 快捷鍵
+
+翻頁方向鍵（InkBoard 視窗聚焦、書寫模式時）：
+
+| 按鍵 | 功能 |
+|---|---|
+| `→` / `↓` / `PageDown` | 下一頁（覆蓋模式同步送 PageDown 給下層程式） |
+| `←` / `↑` / `PageUp` | 上一頁（覆蓋模式同步送 PageUp 給下層程式） |
+
+全域快捷鍵（視窗未聚焦也能用）：
 
 | 快捷鍵 | 功能 |
 |---|---|
 | `Ctrl+Shift+D` | 切換書寫 / 穿透模式 |
-| `Ctrl+Shift+→` / `Ctrl+Shift+←` | 下一頁 / 上一頁（覆蓋模式同步送鍵給下層程式） |
+| `Ctrl+Shift+→` / `Ctrl+Shift+←` | 下一頁 / 上一頁（全域版，覆蓋模式同步送鍵給下層程式） |
 | `Ctrl+Shift+Z` | 復原 |
 | `Ctrl+Shift+E` | 板擦工具開關 |
 | `Ctrl+Shift+T` | 工具列縮成小圓圈 / 展開 |

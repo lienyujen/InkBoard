@@ -208,6 +208,36 @@ export default function App() {
     window.inkboard.onHotkey((action) => hotkeyRef.current(action));
   }, []);
 
+  // ---- 方向鍵翻頁（InkBoard 視窗聚焦時；不註冊全域，避免搶其他程式的方向鍵）----
+  // →/↓/PageDown 下一頁，←/↑/PageUp 上一頁；覆蓋模式經 goPage 同步送鍵給 PowerPoint。
+  // 未聚焦時改用全域 Ctrl+Shift+→/←。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      // 有修飾鍵時不處理，避免與 Ctrl+Shift+→/← 等全域快捷鍵重複觸發
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // 焦點在輸入欄位（設定面板的選色、滑桿、下拉選單等）時不翻頁
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === 'INPUT' ||
+          t.tagName === 'TEXTAREA' ||
+          t.tagName === 'SELECT' ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
+        e.preventDefault();
+        goPage(1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        goPage(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [goPage]);
+
   // ---- 開檔 ----
   const openPdf = async () => {
     const result = await window.inkboard.openPdf();
@@ -371,7 +401,8 @@ export default function App() {
           <h3>說明與快捷鍵</h3>
           <ul className="help-list">
             <li><b>Ctrl+Shift+D</b>：切換書寫 / 穿透模式</li>
-            <li><b>Ctrl+Shift+→ / ←</b>：下一頁 / 上一頁（覆蓋模式會同步送 PageDown/PageUp 給 PowerPoint）</li>
+            <li><b>→ / ↓</b> 下一頁、<b>← / ↑</b> 上一頁（InkBoard 聚焦時；覆蓋模式會同步送 PageDown/PageUp 給 PowerPoint）</li>
+            <li><b>Ctrl+Shift+→ / ←</b>：全域版下一頁 / 上一頁（InkBoard 未聚焦時用）</li>
             <li><b>Ctrl+Shift+Z</b>：復原</li>
             <li><b>Ctrl+Shift+E</b>：板擦工具開關</li>
             <li><b>Ctrl+Shift+T</b>：工具列縮成小圓圈 / 展開</li>
