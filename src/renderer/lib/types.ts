@@ -16,13 +16,19 @@ export interface Stroke {
 
 export type DocMode = 'overlay' | 'pdf' | 'images';
 export type Tool = 'pen' | 'eraser';
-export type FingerMode = 'draw' | 'erase' | 'ignore';
 
 export interface PersistedState {
   tipColor: string;
   tailColor: string;
   width: number;
-  fingerMode: FingerMode;
+  /**
+   * 滑鼠是否書寫（預設開，方便沒筆時用滑鼠測）。
+   * 關閉時滑鼠輕點跟手指一樣，變成點擊下層程式。
+   * 手指永遠是點擊、手掌永遠是板擦，不再有舊版 fingerMode 設定。
+   */
+  mouseDraw: boolean;
+  /** 舊版手指模式欄位，僅供讀取舊狀態檔遷移，新版不再使用 */
+  fingerMode?: string;
   invert: boolean;
   /** 右側面板是否收合到最右邊（只剩把手）；會記住 */
   panelCollapsed: boolean;
@@ -40,7 +46,7 @@ export const defaultState: PersistedState = {
   tipColor: '#ff3b30', // 紅（預設筆尖）
   tailColor: '#ffffff', // 白（預設筆尾）
   width: 4,
-  fingerMode: 'erase',
+  mouseDraw: true,
   invert: false,
   panelCollapsed: false,
   docMode: 'overlay',
@@ -53,6 +59,8 @@ export interface InkBoardApi {
   setPassThrough: (on: boolean) => void;
   setIgnoreMouse: (ignore: boolean) => void;
   sendPageKey: (direction: 'next' | 'prev') => void;
+  /** 手指輕點：請主程序在 client 座標處合成一次左鍵點擊下層程式 */
+  synthesizeClick: (x: number, y: number) => void;
   setPanelOpen: (open: boolean) => void;
   quit: () => void;
   loadState: () => Promise<unknown>;

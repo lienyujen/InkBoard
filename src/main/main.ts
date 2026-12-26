@@ -17,11 +17,19 @@ import * as path from 'node:path';
  * 1. 視窗 focusable:false，永遠不搶前景，SendKeys 才會送到 PowerPoint。
  *    面板按鈕全是滑鼠操作，不受影響；設定裡的選色器是系統對話框、
  *    滑桿與下拉選單用滑鼠即可，都不需要鍵盤焦點。
- * 2. 方向鍵 / PageUp / PageDown 改註冊為全域快捷鍵，只在書寫模式啟用；
+ * 2. 方向鍵改註冊為全域快捷鍵，只在書寫模式啟用；
  *    穿透模式、設定/說明面板開啟、開檔對話框期間一律解除註冊，
  *    把方向鍵還給下層程式（穿透時 PowerPoint 自己就能用方向鍵翻頁播動畫）。
  * 3. 翻頁去抖動：250ms 內的重複翻頁訊號忽略，長按自動重複不會連跳多頁；
  *    renderer 端另外擋下自己送出的 PGDN/PGUP 回音（見 App.tsx）。
+ *
+ * 0.1.1 實機仍瘋狂跑的根因（2026-12-26 第二次回報）：
+ * 0.1.1 把 PageUp / PageDown 也註冊成全域快捷鍵。goPage 送出的合成
+ * {PGDN} 一樣會觸發全域快捷鍵 → 又翻一頁 → 再送 PGDN → 迴圈。
+ * 250ms 去抖動救不了：PowerShell 啟動本身就超過 250ms，
+ * 每個回音到達時去抖動窗口早已過期。
+ * 根治：PageUp / PageDown 永遠不註冊全域快捷鍵，只註冊方向鍵。
+ * 送出的 PGDN/PGUP 就不可能再觸發 InkBoard 自己。
  */
 
 let win: BrowserWindow | null = null;
@@ -78,13 +86,14 @@ function createWindow(): void {
  * 這樣使用者在書寫模式按 →/↓ 就能翻頁（焦點在 PowerPoint 也沒關係，
  * 全域快捷鍵攔截得到）；切穿透或開面板就立刻把方向鍵還回去。
  */
+// 注意：只註冊方向鍵，永遠不要把 PageUp / PageDown 加進來。
+// goPage 會用 SendKeys 送合成 PGDN/PGUP 給 PowerPoint，合成鍵一樣會
+// 觸發全域快捷鍵，註冊了就是自己觸發自己、無限迴圈（0.1.1 的 bug）。
 const ARROW_KEYS: Array<[string, 'next-page' | 'prev-page']> = [
   ['Right', 'next-page'],
   ['Down', 'next-page'],
-  ['PageDown', 'next-page'],
   ['Left', 'prev-page'],
   ['Up', 'prev-page'],
-  ['PageUp', 'prev-page'],
 ];
 
 function sendPageHotkey(action: 'next-page' | 'prev-page'): void {
@@ -125,7 +134,11 @@ function setPassThrough(on: boolean): void {
  * - macOS：osascript + System Events（key code 121 = PageDown, 116 = PageUp）
  * 注意：macOS 需要在「系統設定 → 隱私權與安全性 → 輔助使用」允許 InkBoard。
  */
+/** 最近一次送出的合成翻頁鍵（時間 + 方向），回音防護紀錄 */
+let lastSentPageKey: { direction: 'next' | 'prev'; at: number } | null = null;
+
 function sendPageKey(direction: 'next' | 'prev'): void {
+  lastSentPageKey = { direction, at: Date.now() };
   if (process.platform === 'win32') {
     const key = direction === 'next' ? '{PGDN}' : '{PGUP}';
     execFile(
@@ -142,6 +155,61 @@ function sendPageKey(direction: 'next' | 'prev'): void {
     );
   }
   // Linux 未支援送鍵，覆蓋模式下請直接在下層程式翻頁，InkBoard 頁碼用快捷鍵同步。
+}
+
+/**
+ * 手指輕點 = 一般滑鼠點擊下層程式（筆尖書寫、手指點擊、手掌板擦）。
+ * renderer 偵測到手指 tap 後送來 client 座標，這裡：
+ * 1. 先讓覆蓋視窗暫時忽略滑鼠事件，點擊才落得到下層程式；
+ * 2. 合成一次真實左鍵點擊（Windows: user32 SetCursorPos + mouse_event；
+ *    macOS: System Events click，需輔助使用權限；Linux: 不支援，no-op）；
+ * 3. 約 200ms 後依目前模式恢復 ignore-mouse 狀態。
+ * 座標換算：client 座標 + 視窗 bounds = DIP 螢幕座標；
+ * Windows 的 SetCursorPos 用實體像素，要乘上螢幕 scaleFactor；
+ * macOS 的 click at 用點（DIP），不乘。
+ */
+let clickRestoreTimer: NodeJS.Timeout | null = null;
+
+function synthesizeClick(clientX: number, clientY: number): void {
+  if (!win || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+  const bounds = win.getBounds();
+  const dipX = Math.round(bounds.x + clientX);
+  const dipY = Math.round(bounds.y + clientY);
+
+  win.setIgnoreMouseEvents(true, { forward: true });
+  if (clickRestoreTimer) clearTimeout(clickRestoreTimer);
+  clickRestoreTimer = setTimeout(() => {
+    clickRestoreTimer = null;
+    if (!win) return;
+    // 恢復成目前模式該有的狀態：穿透模式維持忽略（游標移到面板上時
+    // renderer 的 mousemove 偵測會再暫時開啟接收），書寫模式恢復接收。
+    win.setIgnoreMouseEvents(passThrough, { forward: true });
+  }, 200);
+
+  if (process.platform === 'win32') {
+    const scale = screen.getDisplayMatching(bounds).scaleFactor || 1;
+    const px = Math.round(dipX * scale);
+    const py = Math.round(dipY * scale);
+    const script = [
+      'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; ' +
+        'public class InkBoardClick { ' +
+        '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); ' +
+        '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra); }\';',
+      `[InkBoardClick]::SetCursorPos(${px}, ${py}) | Out-Null;`,
+      'Start-Sleep -Milliseconds 30;',
+      '[InkBoardClick]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero);', // LEFTDOWN
+      'Start-Sleep -Milliseconds 30;',
+      '[InkBoardClick]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero);', // LEFTUP
+    ].join(' ');
+    execFile('powershell.exe', ['-NoProfile', '-Command', script], () => undefined);
+  } else if (process.platform === 'darwin') {
+    execFile(
+      'osascript',
+      ['-e', `tell application "System Events" to click at {${dipX}, ${dipY}}`],
+      () => undefined,
+    );
+  }
+  // Linux 未支援合成點擊：手指輕點在 Linux 上不做事（書寫/板擦照常）。
 }
 
 function registerShortcuts(): void {
@@ -167,6 +235,8 @@ function registerIpc(): void {
     if (win && passThrough) win.setIgnoreMouseEvents(ignore, { forward: true });
   });
   ipcMain.on('send-page-key', (_e, direction: 'next' | 'prev') => sendPageKey(direction));
+  // 手指輕點（或關閉「滑鼠書寫」時的滑鼠輕點）→ 合成點擊下層程式
+  ipcMain.on('synthesize-click', (_e, x: number, y: number) => synthesizeClick(x, y));
   // 設定 / 說明面板開啟時暫停方向鍵全域快捷鍵，方向鍵留給面板控制項
   ipcMain.on('set-panel-open', (_e, open: boolean) => {
     panelOpen = open;

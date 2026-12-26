@@ -6,7 +6,6 @@ import { eraseAreaAt, eraseStrokeAt } from './lib/ink';
 import {
   defaultState,
   type DocMode,
-  type FingerMode,
   type InkPoint,
   type PersistedState,
   type Stroke,
@@ -59,8 +58,11 @@ export default function App() {
           ...saved,
           // 舊版浮動工具列的收合狀態遷移到右側面板
           panelCollapsed: saved.panelCollapsed ?? saved.toolbarCollapsed ?? false,
+          // 舊版 fingerMode 已廢除（手指永遠是點擊）；mouseDraw 缺值用預設開
+          mouseDraw: saved.mouseDraw ?? defaultState.mouseDraw,
           pageByMode: { ...defaultState.pageByMode, ...(saved.pageByMode ?? {}) },
         };
+        delete merged.fingerMode;
         setState(merged);
         if (merged.docMode === 'pdf' && merged.pdfPath) {
           const data = await window.inkboard.readFileBase64(merged.pdfPath);
@@ -246,21 +248,24 @@ export default function App() {
   // ---- 方向鍵翻頁備援 ----
   // 主力是主程序的全域方向鍵快捷鍵（書寫模式限定，見 main.ts）；視窗
   // focusable:false，renderer 平常收不到 keydown。這裡保留備援給視窗
-  // 意外取得焦點的情況（例如 PDF/圖片模式），但必須擋住兩種回音，
+  // 意外取得焦點的情況（例如 PDF/圖片模式），但必須擋住回音，
   // 否則就是舊版「頁數一直跳」的迴圈：
-  // 1. 自己送出的 PGDN/PGUP 若落回 InkBoard，1000ms 內忽略；
+  // 1. PageUp/PageDown 在覆蓋模式一律忽略：覆蓋模式翻頁只用方向鍵，
+  //    出現在這裡的 PGDN/PGUP 只可能是自己送給 PowerPoint 的合成鍵回音
+  //    （主程序也不再把 PageUp/PageDown 註冊為全域快捷鍵，見 main.ts）。
+  //    PDF/圖片模式不送合成鍵，PageUp/PageDown 才是使用者真的按的；
+  //    保險起見，送鍵後 2000ms 內的 PageUp/PageDown 仍忽略。
   // 2. 長按自動重複（e.repeat）忽略；再加上 goPage 的 250ms 去抖動，
-  //    一次按鍵最多翻一頁。
+  //    一次按鍵最多翻一頁。方向鍵與面板按鈕是使用者意圖，不受回音防護影響，
+  //    連按兩次就翻兩頁。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       // 有修飾鍵時不處理，避免與 Ctrl+Shift+→/← 等全域快捷鍵重複觸發
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (
-        (e.key === 'PageDown' || e.key === 'PageUp') &&
-        Date.now() - lastSendKeyAtRef.current < 1000
-      ) {
-        return; // 自己送給 PowerPoint 的鍵的回音，不是使用者按的
+      if (e.key === 'PageDown' || e.key === 'PageUp') {
+        if (stateRef.current.docMode === 'overlay') return;
+        if (Date.now() - lastSendKeyAtRef.current < 2000) return;
       }
       // 焦點在輸入欄位（設定面板的選色、滑桿、下拉選單等）時不翻頁
       const t = e.target as HTMLElement | null;
@@ -329,10 +334,17 @@ export default function App() {
         tipColor={state.tipColor}
         tailColor={state.tailColor}
         width={state.width}
-        fingerMode={state.fingerMode}
+        mouseDraw={state.mouseDraw}
         passThrough={passThrough}
         onStrokeComplete={(stroke) => setPageStrokes(pageKey, [...strokes, stroke])}
         onErase={handleErase}
+        onTap={(x, y) => {
+          // 手指輕點 = 點擊下層程式，只在覆蓋模式有意義；
+          // PDF/圖片模式底下是 InkBoard 自己的文件，不往下點。
+          if (stateRef.current.docMode === 'overlay') {
+            window.inkboard.synthesizeClick(x, y);
+          }
+        }}
       />
 
       {passThrough && <div className="mode-badge">穿透模式（Ctrl+Shift+D 回到書寫）</div>}
@@ -424,18 +436,17 @@ export default function App() {
             />
           </label>
           <label>
-            手指觸控
-            <select
-              value={state.fingerMode}
-              onChange={(e) => patch({ fingerMode: e.target.value as FingerMode })}
-            >
-              <option value="erase">當板擦</option>
-              <option value="draw">書寫</option>
-              <option value="ignore">忽略</option>
-            </select>
+            滑鼠書寫
+            <input
+              type="checkbox"
+              checked={state.mouseDraw}
+              onChange={(e) => patch({ mouseDraw: e.target.checked })}
+            />
           </label>
           <p className="hint">
-            手掌（大面積接觸或三指）永遠是範圍板擦；筆書寫時觸控一律忽略，防誤觸。
+            筆尖書寫、手指輕點是一般滑鼠點擊（點投影片連結、按鈕）、
+            手掌（大面積接觸或三指）是範圍板擦；筆書寫時觸控一律忽略，防誤觸。
+            「滑鼠書寫」關閉時，滑鼠輕點跟手指一樣變成點擊下層程式。
           </p>
           <button className="tool-btn" onClick={() => setPanel('none')}>
             關閉
@@ -453,7 +464,7 @@ export default function App() {
             <li><b>Ctrl+Shift+T</b>：右側面板收合到最右邊 / 展開（也可點右緣把手）</li>
             <li><b>Ctrl+Shift+Z</b>：復原；<b>Ctrl+Shift+E</b>：板擦開關；<b>Ctrl+Shift+B</b>：黑板反色開關</li>
             <li>面板上紅 / 橘 / 白三支預設筆一點就選；翻筆用筆尾書寫 = 筆尾顏色，硬體不支援時按住 Alt 或滑鼠右鍵拖曳</li>
-            <li>手掌壓上畫面 = 板擦；墨跡依頁保存，翻回去還在，關掉重開也在</li>
+            <li>筆尖書寫、手指輕點是一般滑鼠點擊（點投影片連結、按鈕）、手掌壓上畫面 = 板擦；手指拖曳不做事。墨跡依頁保存，翻回去還在，關掉重開也在</li>
           </ul>
           <button className="tool-btn" onClick={() => setPanel('none')}>
             關閉
