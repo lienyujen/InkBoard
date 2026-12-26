@@ -1,0 +1,256 @@
+/*
+ * InkBoard 介面樣式 — 全部集中在這個檔案，方便之後調整介面。
+ * 想換風格先改下面的變數，其餘版面盡量不用動。
+ */
+:root {
+  --ib-bg: rgba(28, 28, 32, 0.92);
+  --ib-fg: #f2f2f2;
+  --ib-muted: #b8b8c0;
+  --ib-accent: #ffb300;
+  --ib-btn-bg: rgba(255, 255, 255, 0.08);
+  --ib-btn-active: rgba(255, 179, 0, 0.35);
+  --ib-radius: 14px;
+  --ib-font: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root,
+.app {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--ib-font);
+}
+
+/* 文件背景（PDF / 投影片圖片） */
+.doc-background {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #3a3a3f;
+}
+.doc-background img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+/* 黑板模式：白紙反色變黑板 */
+.doc-background.inverted canvas,
+.doc-background.inverted img {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* 書寫畫布 */
+.ink-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+.mode-badge {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--ib-bg);
+  color: var(--ib-accent);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* 工具列（展開） */
+.toolbar {
+  position: fixed;
+  width: 176px;
+  padding: 10px;
+  border-radius: var(--ib-radius);
+  background: var(--ib-bg);
+  color: var(--ib-fg);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  z-index: 10;
+}
+.toolbar-handle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 4px 8px;
+  font-weight: 700;
+  font-size: 14px;
+  cursor: grab;
+  touch-action: none;
+}
+.collapse-btn {
+  border: none;
+  background: transparent;
+  color: var(--ib-accent);
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.tool-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+.tool-btn {
+  flex: 1;
+  padding: 7px 4px;
+  border: none;
+  border-radius: 9px;
+  background: var(--ib-btn-bg);
+  color: var(--ib-fg);
+  font-family: var(--ib-font);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tool-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+.tool-btn.active {
+  background: var(--ib-btn-active);
+  outline: 1px solid var(--ib-accent);
+}
+.tool-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.color-swatch {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+}
+.color-swatch.active {
+  border-color: var(--ib-accent);
+}
+.color-swatch.tail {
+  width: 26px;
+  height: 26px;
+}
+.page-indicator {
+  min-width: 44px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ib-muted);
+}
+
+/* 工具列（收合小圓圈） */
+.toolbar-circle {
+  position: fixed;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--ib-bg);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+  touch-action: none;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+.toolbar-circle.pass-through {
+  outline: 2px solid var(--ib-accent);
+}
+.circle-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.6);
+  pointer-events: none;
+}
+.circle-dot.small {
+  width: 10px;
+  height: 10px;
+}
+.circle-page {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: var(--ib-fg);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 2px;
+  line-height: 1;
+}
+.circle-page.prev {
+  left: 1px;
+}
+.circle-page.next {
+  right: 1px;
+}
+
+/* 設定 / 說明面板 */
+.panel {
+  position: fixed;
+  width: 300px;
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: 16px;
+  border-radius: var(--ib-radius);
+  background: var(--ib-bg);
+  color: var(--ib-fg);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  z-index: 11;
+  font-size: 14px;
+}
+.panel h3 {
+  margin: 0 0 12px;
+}
+.panel label {
+  display: block;
+  margin-bottom: 14px;
+}
+.panel input[type="range"] {
+  width: 100%;
+}
+.panel select {
+  margin-left: 8px;
+  font-family: var(--ib-font);
+}
+.preset-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 6px;
+}
+.preset {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  padding: 0;
+}
+.hint {
+  color: var(--ib-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.help-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  line-height: 1.9;
+}
