@@ -8,10 +8,30 @@ import * as path from 'node:path';
  * - 全螢幕透明、永遠在最上層的覆蓋視窗，墨跡疊在 PowerPoint / 任何程式之上。
  * - 「穿透模式」：滑鼠事件穿過覆蓋層，下層程式照常操作（動畫、點按都正常）。
  * - 全域快捷鍵在視窗未聚焦時也能用。
+ *
+ * 翻頁迴圈 bug 的根因與修法（2026-12-26 實機回報：頁數一直跳、投影片不翻）：
+ * 舊版覆蓋視窗 focusable:true，會搶走前景，PowerShell SendKeys 的 {PGDN}
+ * 送到前景視窗 = InkBoard 自己；renderer 的 keydown 又把 PageDown 當下一頁
+ * → 再送一次 PGDN → 無限迴圈，PowerPoint 從頭到尾沒收到鍵。
+ * 修法三層：
+ * 1. 視窗 focusable:false，永遠不搶前景，SendKeys 才會送到 PowerPoint。
+ *    面板按鈕全是滑鼠操作，不受影響；設定裡的選色器是系統對話框、
+ *    滑桿與下拉選單用滑鼠即可，都不需要鍵盤焦點。
+ * 2. 方向鍵 / PageUp / PageDown 改註冊為全域快捷鍵，只在書寫模式啟用；
+ *    穿透模式、設定/說明面板開啟、開檔對話框期間一律解除註冊，
+ *    把方向鍵還給下層程式（穿透時 PowerPoint 自己就能用方向鍵翻頁播動畫）。
+ * 3. 翻頁去抖動：250ms 內的重複翻頁訊號忽略，長按自動重複不會連跳多頁；
+ *    renderer 端另外擋下自己送出的 PGDN/PGUP 回音（見 App.tsx）。
  */
 
 let win: BrowserWindow | null = null;
 let passThrough = false;
+/** 設定 / 說明面板開啟中：方向鍵要留給面板控制項，暫停全域方向鍵 */
+let panelOpen = false;
+/** 開檔對話框開啟中：同上 */
+let dialogOpen = false;
+/** 上次翻頁時間（去抖動用） */
+let lastPageAt = 0;
 
 const stateFile = () => path.join(app.getPath('userData'), 'inkboard-state.json');
 
@@ -29,7 +49,9 @@ function createWindow(): void {
     alwaysOnTop: true,
     skipTaskbar: false,
     hasShadow: false,
-    focusable: true,
+    // 關鍵：不可聚焦，永遠不搶前景。點面板按鈕也不會把 PowerPoint 踢到背景，
+    // SendKeys 送出的 PageDown 才會落到 PowerPoint 放映視窗。
+    focusable: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -51,10 +73,46 @@ function createWindow(): void {
   });
 }
 
+/**
+ * 方向鍵全域快捷鍵的啟停：只有書寫模式、且沒有面板/對話框時才註冊。
+ * 這樣使用者在書寫模式按 →/↓ 就能翻頁（焦點在 PowerPoint 也沒關係，
+ * 全域快捷鍵攔截得到）；切穿透或開面板就立刻把方向鍵還回去。
+ */
+const ARROW_KEYS: Array<[string, 'next-page' | 'prev-page']> = [
+  ['Right', 'next-page'],
+  ['Down', 'next-page'],
+  ['PageDown', 'next-page'],
+  ['Left', 'prev-page'],
+  ['Up', 'prev-page'],
+  ['PageUp', 'prev-page'],
+];
+
+function sendPageHotkey(action: 'next-page' | 'prev-page'): void {
+  const now = Date.now();
+  // 去抖動：長按方向鍵時作業系統會自動重複觸發，250ms 內只翻一頁
+  if (now - lastPageAt < 250) return;
+  lastPageAt = now;
+  win?.webContents.send('hotkey', action);
+}
+
+function refreshArrowShortcuts(): void {
+  const enabled = !passThrough && !panelOpen && !dialogOpen;
+  for (const [key, action] of ARROW_KEYS) {
+    if (enabled) {
+      if (!globalShortcut.isRegistered(key)) {
+        globalShortcut.register(key, () => sendPageHotkey(action));
+      }
+    } else if (globalShortcut.isRegistered(key)) {
+      globalShortcut.unregister(key);
+    }
+  }
+}
+
 function setPassThrough(on: boolean): void {
   passThrough = on;
+  refreshArrowShortcuts();
   if (!win) return;
-  // forward: true 讓 renderer 仍收到 mousemove，才能偵測游標是否移到工具列上
+  // forward: true 讓 renderer 仍收到 mousemove，才能偵測游標是否移到右側面板上
   win.setIgnoreMouseEvents(on, { forward: true });
   win.webContents.send('mode-changed', on);
 }
@@ -62,7 +120,8 @@ function setPassThrough(on: boolean): void {
 /**
  * 把 PageUp / PageDown 送給下層程式（例如 PowerPoint 放映）。
  * 不用原生模組，改用作業系統內建工具：
- * - Windows：PowerShell + WScript.Shell SendKeys
+ * - Windows：PowerShell + WScript.Shell SendKeys（送到前景視窗；
+ *   InkBoard 視窗 focusable:false 不搶前景，所以會送到 PowerPoint）
  * - macOS：osascript + System Events（key code 121 = PageDown, 116 = PageUp）
  * 注意：macOS 需要在「系統設定 → 隱私權與安全性 → 輔助使用」允許 InkBoard。
  */
@@ -89,22 +148,30 @@ function registerShortcuts(): void {
   const send = (channel: string, arg?: unknown) => () => win?.webContents.send(channel, arg);
   // 切換書寫 / 穿透
   globalShortcut.register('CommandOrControl+Shift+D', () => setPassThrough(!passThrough));
-  // 翻頁（未聚焦也能用）；renderer 收到後會同步墨跡頁，並在覆蓋模式送鍵給下層程式
-  globalShortcut.register('CommandOrControl+Shift+Right', send('hotkey', 'next-page'));
-  globalShortcut.register('CommandOrControl+Shift+Left', send('hotkey', 'prev-page'));
+  // 翻頁全域版（穿透模式也能用）；renderer 收到後同步墨跡頁，覆蓋模式送鍵給下層程式。
+  // 與方向鍵共用同一個去抖動，避免兩種按法疊加連跳。
+  globalShortcut.register('CommandOrControl+Shift+Right', () => sendPageHotkey('next-page'));
+  globalShortcut.register('CommandOrControl+Shift+Left', () => sendPageHotkey('prev-page'));
   globalShortcut.register('CommandOrControl+Shift+Z', send('hotkey', 'undo'));
   globalShortcut.register('CommandOrControl+Shift+E', send('hotkey', 'eraser'));
-  globalShortcut.register('CommandOrControl+Shift+T', send('hotkey', 'collapse-toolbar'));
+  globalShortcut.register('CommandOrControl+Shift+T', send('hotkey', 'toggle-panel'));
   globalShortcut.register('CommandOrControl+Shift+B', send('hotkey', 'toggle-invert'));
+  // 方向鍵翻頁（書寫模式限定，見 refreshArrowShortcuts）
+  refreshArrowShortcuts();
 }
 
 function registerIpc(): void {
   ipcMain.on('set-pass-through', (_e, on: boolean) => setPassThrough(on));
-  // 穿透模式下，游標移到工具列上時暫時接收事件，離開後恢復穿透
+  // 穿透模式下，游標移到右側面板（或收合把手）上時暫時接收事件，離開後恢復穿透
   ipcMain.on('set-ignore-mouse', (_e, ignore: boolean) => {
     if (win && passThrough) win.setIgnoreMouseEvents(ignore, { forward: true });
   });
   ipcMain.on('send-page-key', (_e, direction: 'next' | 'prev') => sendPageKey(direction));
+  // 設定 / 說明面板開啟時暫停方向鍵全域快捷鍵，方向鍵留給面板控制項
+  ipcMain.on('set-panel-open', (_e, open: boolean) => {
+    panelOpen = open;
+    refreshArrowShortcuts();
+  });
   ipcMain.on('quit', () => app.quit());
 
   ipcMain.handle('load-state', () => {
@@ -123,40 +190,54 @@ function registerIpc(): void {
     if (!win) return null;
     const wasPass = passThrough;
     setPassThrough(false);
-    const result = await dialog.showOpenDialog(win, {
-      title: '開啟 PDF 講義',
-      filters: [{ name: 'PDF', extensions: ['pdf'] }],
-      properties: ['openFile'],
-    });
-    if (wasPass) setPassThrough(true);
-    if (result.canceled || result.filePaths.length === 0) return null;
-    const filePath = result.filePaths[0];
-    return { path: filePath, data: fs.readFileSync(filePath).toString('base64') };
+    dialogOpen = true;
+    refreshArrowShortcuts();
+    try {
+      const result = await dialog.showOpenDialog(win, {
+        title: '開啟 PDF 講義',
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        properties: ['openFile'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const filePath = result.filePaths[0];
+      return { path: filePath, data: fs.readFileSync(filePath).toString('base64') };
+    } finally {
+      dialogOpen = false;
+      if (wasPass) setPassThrough(true);
+      else refreshArrowShortcuts();
+    }
   });
 
   ipcMain.handle('open-images', async () => {
     if (!win) return null;
     const wasPass = passThrough;
     setPassThrough(false);
-    const result = await dialog.showOpenDialog(win, {
-      title: '匯入投影片圖片（PPT 匯出的圖片）',
-      filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-      properties: ['openFile', 'multiSelections'],
-    });
-    if (wasPass) setPassThrough(true);
-    if (result.canceled || result.filePaths.length === 0) return null;
-    const mime = (p: string) =>
-      p.toLowerCase().endsWith('.png')
-        ? 'image/png'
-        : p.toLowerCase().endsWith('.webp')
-          ? 'image/webp'
-          : 'image/jpeg';
-    return result.filePaths
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      .map((p) => ({
-        path: p,
-        dataUrl: `data:${mime(p)};base64,${fs.readFileSync(p).toString('base64')}`,
-      }));
+    dialogOpen = true;
+    refreshArrowShortcuts();
+    try {
+      const result = await dialog.showOpenDialog(win, {
+        title: '匯入投影片圖片（PPT 匯出的圖片）',
+        filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+        properties: ['openFile', 'multiSelections'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      const mime = (p: string) =>
+        p.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : p.toLowerCase().endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+      return result.filePaths
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+        .map((p) => ({
+          path: p,
+          dataUrl: `data:${mime(p)};base64,${fs.readFileSync(p).toString('base64')}`,
+        }));
+    } finally {
+      dialogOpen = false;
+      if (wasPass) setPassThrough(true);
+      else refreshArrowShortcuts();
+    }
   });
 
   // 重新啟動時依上次路徑重讀 PDF（檔案不存在就回 null）

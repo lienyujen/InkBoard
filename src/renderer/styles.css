@@ -10,6 +10,8 @@
   --ib-btn-bg: rgba(255, 255, 255, 0.08);
   --ib-btn-active: rgba(255, 179, 0, 0.35);
   --ib-radius: 14px;
+  --ib-panel-width: 76px; /* 右側面板寬度 */
+  --ib-handle-width: 20px; /* 收合後露在右緣的把手寬度 */
   --ib-font: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
 }
 
@@ -63,7 +65,7 @@ body,
 .mode-badge {
   position: fixed;
   top: 12px;
-  right: 16px;
+  left: 16px;
   padding: 6px 12px;
   border-radius: 999px;
   background: var(--ib-bg);
@@ -72,139 +74,149 @@ body,
   pointer-events: none;
 }
 
-/* 工具列（展開） */
-.toolbar {
+/* 右側 toggle 面板：展開貼在右邊一排，收合滑到最右邊只剩把手 */
+.side-panel {
   position: fixed;
-  width: 176px;
-  padding: 10px;
-  border-radius: var(--ib-radius);
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  width: var(--ib-panel-width);
+  max-height: 98vh;
+  display: flex;
   background: var(--ib-bg);
   color: var(--ib-fg);
+  border-radius: var(--ib-radius) 0 0 var(--ib-radius);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   z-index: 10;
+  transition: transform 0.25s ease;
 }
-.toolbar-handle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 2px 4px 8px;
-  font-weight: 700;
-  font-size: 14px;
-  cursor: grab;
-  touch-action: none;
+.side-panel.collapsed {
+  /* 整排滑出畫面，只留把手寬度露在右緣 */
+  transform: translateY(-50%) translateX(calc(100% - var(--ib-handle-width)));
 }
-.collapse-btn {
+.side-panel.pass-through {
+  outline: 1px solid var(--ib-accent);
+  outline-offset: -1px;
+}
+.side-handle {
+  flex: none;
+  width: var(--ib-handle-width);
   border: none;
   background: transparent;
   color: var(--ib-accent);
-  font-size: 16px;
   cursor: pointer;
-  padding: 0 2px;
-}
-.tool-row {
   display: flex;
-  gap: 6px;
-  margin-top: 6px;
+  flex-direction: column;
   align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 0;
+  font-family: var(--ib-font);
 }
-.tool-btn {
+.handle-arrow {
+  font-size: 18px;
+  line-height: 1;
+}
+.handle-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.6);
+}
+.handle-page {
+  font-size: 11px;
+  color: var(--ib-muted);
+}
+.side-body {
   flex: 1;
-  padding: 7px 4px;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 6px 8px 2px;
+  scrollbar-width: none;
+}
+.side-body::-webkit-scrollbar {
+  display: none;
+}
+.side-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 0;
+}
+.side-group + .side-group {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.side-btn {
+  width: 100%;
+  padding: 7px 2px;
   border: none;
   border-radius: 9px;
   background: var(--ib-btn-bg);
   color: var(--ib-fg);
   font-family: var(--ib-font);
-  font-size: 13px;
+  font-size: 12.5px;
   cursor: pointer;
   white-space: nowrap;
 }
-.tool-btn:hover:not(:disabled) {
+.side-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.16);
 }
-.tool-btn.active {
+.side-btn.active {
   background: var(--ib-btn-active);
   outline: 1px solid var(--ib-accent);
 }
-.tool-btn:disabled {
+.side-btn:disabled {
   opacity: 0.35;
   cursor: default;
 }
-.color-swatch {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.55);
+/* 預設筆（紅 / 橘 / 白）與筆尾 */
+.pen-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ib-fg);
+  font-family: var(--ib-font);
+  font-size: 13px;
   cursor: pointer;
-  padding: 0;
+}
+.pen-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.pen-btn.active {
+  background: var(--ib-btn-active);
+  outline: 1px solid var(--ib-accent);
+}
+.pen-dot {
+  width: 24px;
+  height: 24px;
   flex: none;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.55);
 }
-.color-swatch.active {
-  border-color: var(--ib-accent);
+.pen-dot.small {
+  width: 18px;
+  height: 18px;
+  margin: 3px;
 }
-.color-swatch.tail {
-  width: 26px;
-  height: 26px;
-}
-.page-indicator {
-  min-width: 44px;
+.side-page {
   text-align: center;
   font-size: 13px;
   color: var(--ib-muted);
+  padding: 1px 0;
 }
 
-/* 工具列（收合小圓圈） */
-.toolbar-circle {
-  position: fixed;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: var(--ib-bg);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  cursor: grab;
-  touch-action: none;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-}
-.toolbar-circle.pass-through {
-  outline: 2px solid var(--ib-accent);
-}
-.circle-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.6);
-  pointer-events: none;
-}
-.circle-dot.small {
-  width: 10px;
-  height: 10px;
-}
-.circle-page {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  border: none;
-  background: transparent;
-  color: var(--ib-fg);
-  font-size: 18px;
-  cursor: pointer;
-  padding: 2px;
-  line-height: 1;
-}
-.circle-page.prev {
-  left: 1px;
-}
-.circle-page.next {
-  right: 1px;
-}
-
-/* 設定 / 說明面板 */
+/* 設定 / 說明面板（從右側面板旁滑出的 sheet） */
 .panel {
   position: fixed;
+  right: calc(var(--ib-panel-width) + 10px);
+  top: 50%;
+  transform: translateY(-50%);
   width: 300px;
   max-height: 85vh;
   overflow-y: auto;
@@ -253,4 +265,20 @@ body,
   margin: 0 0 12px;
   padding-left: 18px;
   line-height: 1.9;
+}
+
+/* 設定/說明 sheet 內的按鈕 */
+.panel .tool-btn {
+  width: 100%;
+  padding: 8px 4px;
+  border: none;
+  border-radius: 9px;
+  background: var(--ib-btn-bg);
+  color: var(--ib-fg);
+  font-family: var(--ib-font);
+  font-size: 13px;
+  cursor: pointer;
+}
+.panel .tool-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
 }

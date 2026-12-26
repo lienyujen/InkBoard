@@ -24,8 +24,11 @@ export interface PersistedState {
   width: number;
   fingerMode: FingerMode;
   invert: boolean;
-  toolbarPos: { x: number; y: number };
-  toolbarCollapsed: boolean;
+  /** 右側面板是否收合到最右邊（只剩把手）；會記住 */
+  panelCollapsed: boolean;
+  /** 舊版浮動工具列欄位，僅供讀取舊狀態檔遷移，新版不再使用 */
+  toolbarPos?: { x: number; y: number };
+  toolbarCollapsed?: boolean;
   docMode: DocMode;
   pdfPath: string | null;
   /** key = `${docMode}:${頁碼}`（overlay 用 overlay:頁碼），value = 該頁筆畫 */
@@ -34,13 +37,12 @@ export interface PersistedState {
 }
 
 export const defaultState: PersistedState = {
-  tipColor: '#e53935',
-  tailColor: '#1e88e5',
+  tipColor: '#ff3b30', // 紅（預設筆尖）
+  tailColor: '#ffffff', // 白（預設筆尾）
   width: 4,
   fingerMode: 'erase',
   invert: false,
-  toolbarPos: { x: 24, y: 24 },
-  toolbarCollapsed: false,
+  panelCollapsed: false,
   docMode: 'overlay',
   pdfPath: null,
   ink: {},
@@ -51,6 +53,7 @@ export interface InkBoardApi {
   setPassThrough: (on: boolean) => void;
   setIgnoreMouse: (ignore: boolean) => void;
   sendPageKey: (direction: 'next' | 'prev') => void;
+  setPanelOpen: (open: boolean) => void;
   quit: () => void;
   loadState: () => Promise<unknown>;
   saveState: (state: unknown) => Promise<boolean>;

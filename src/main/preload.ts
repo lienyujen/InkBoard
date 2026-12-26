@@ -4,6 +4,7 @@ const api = {
   setPassThrough: (on: boolean) => ipcRenderer.send('set-pass-through', on),
   setIgnoreMouse: (ignore: boolean) => ipcRenderer.send('set-ignore-mouse', ignore),
   sendPageKey: (direction: 'next' | 'prev') => ipcRenderer.send('send-page-key', direction),
+  setPanelOpen: (open: boolean) => ipcRenderer.send('set-panel-open', open),
   quit: () => ipcRenderer.send('quit'),
   loadState: (): Promise<unknown> => ipcRenderer.invoke('load-state'),
   saveState: (state: unknown): Promise<boolean> => ipcRenderer.invoke('save-state', state),

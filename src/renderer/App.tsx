@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import InkCanvas from './components/InkCanvas';
 import PdfView, { loadPdf, type PdfDoc } from './components/PdfView';
-import Toolbar from './components/Toolbar';
+import SidePanel, { PRESET_PENS } from './components/SidePanel';
 import { eraseAreaAt, eraseStrokeAt } from './lib/ink';
 import {
   defaultState,
@@ -13,7 +13,14 @@ import {
   type Tool,
 } from './lib/types';
 
-const PRESET_COLORS = ['#e53935', '#1e88e5', '#fdd835', '#43a047', '#000000', '#ffffff'];
+// 設定面板的色票：紅/橘/白三支預設筆在前，其餘常用色在後
+const PRESET_COLORS = [
+  ...PRESET_PENS.map((pen) => pen.color),
+  '#1e88e5',
+  '#fdd835',
+  '#43a047',
+  '#000000',
+];
 
 export default function App() {
   const [state, setState] = useState<PersistedState>(defaultState);
@@ -29,7 +36,11 @@ export default function App() {
   const [, forceTick] = useState(0);
   const stateRef = useRef(state);
   stateRef.current = state;
-  const toolbarWrapRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  // 翻頁防迴圈 / 去抖動時間戳（見 goPage 與 keydown 處理）
+  const lastKeyPageAtRef = useRef(0);
+  const lastSendKeyAtRef = useRef(0);
 
   const docMode = state.docMode;
   const page = state.pageByMode[docMode];
@@ -46,6 +57,8 @@ export default function App() {
         const merged: PersistedState = {
           ...defaultState,
           ...saved,
+          // 舊版浮動工具列的收合狀態遷移到右側面板
+          panelCollapsed: saved.panelCollapsed ?? saved.toolbarCollapsed ?? false,
           pageByMode: { ...defaultState.pageByMode, ...(saved.pageByMode ?? {}) },
         };
         setState(merged);
@@ -70,23 +83,32 @@ export default function App() {
     return () => clearTimeout(t);
   }, [state, loaded]);
 
-  // ---- 穿透模式同步 + 游標移到工具列上時暫時接收事件 ----
+  // ---- 穿透模式同步 + 游標移到右側面板/把手/sheet 上時暫時接收事件 ----
   useEffect(() => {
     window.inkboard.onModeChanged((on) => setPassThrough(on));
   }, []);
   useEffect(() => {
     if (!passThrough) return;
-    const onMove = (e: MouseEvent) => {
-      const el = toolbarWrapRef.current;
-      if (!el) return;
+    const inside = (el: HTMLElement | null, x: number, y: number) => {
+      if (!el) return false;
+      // getBoundingClientRect 反映 transform：面板收合時只有右緣把手那條算數
       const r = el.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    const onMove = (e: MouseEvent) => {
       const over =
-        e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        inside(panelRef.current, e.clientX, e.clientY) ||
+        inside(sheetRef.current, e.clientX, e.clientY);
       window.inkboard.setIgnoreMouse(!over);
     };
     window.addEventListener('mousemove', onMove);
     return () => window.removeEventListener('mousemove', onMove);
   }, [passThrough]);
+
+  // ---- 設定/說明面板開啟時，通知主程序暫停方向鍵全域快捷鍵 ----
+  useEffect(() => {
+    window.inkboard.setPanelOpen(panel !== 'none');
+  }, [panel]);
 
   const togglePassThrough = useCallback(() => {
     window.inkboard.setPassThrough(!passThrough);
@@ -158,8 +180,16 @@ export default function App() {
   );
 
   // ---- 翻頁：墨跡依頁切換；覆蓋模式同時送 PageUp/PageDown 給下層程式 ----
+  // source: 'hotkey' = 全域快捷鍵（主程序已去抖動，這裡再擋一層）；
+  //         'key' = renderer keydown 備援；'ui' = 面板按鈕（連點是故意的，不擋）。
+  // 一次按鍵只翻一頁：鍵盤來源 250ms 內的重複訊號一律忽略。
   const goPage = useCallback(
-    (delta: 1 | -1) => {
+    (delta: 1 | -1, source: 'hotkey' | 'key' | 'ui' = 'ui') => {
+      const now = Date.now();
+      if (source !== 'ui') {
+        if (now - lastKeyPageAtRef.current < 250) return;
+        lastKeyPageAtRef.current = now;
+      }
       const s = stateRef.current;
       const mode = s.docMode;
       const current = s.pageByMode[mode];
@@ -176,6 +206,7 @@ export default function App() {
         pageByMode: { ...prev.pageByMode, [mode]: next },
       }));
       if (mode === 'overlay') {
+        lastSendKeyAtRef.current = Date.now();
         window.inkboard.sendPageKey(delta === 1 ? 'next' : 'prev');
       }
     },
@@ -185,10 +216,14 @@ export default function App() {
   const toggleInvert = useCallback(() => {
     setState((s) => {
       const invert = !s.invert;
-      // 黑板模式預設用淺色墨；切回白紙若筆尖是白色就換回黑色
+      // 不擅自換掉使用者選的筆色；只有筆色會跟底色融在一起看不見時才換：
+      // 黑板（反色）+ 黑筆 → 白筆；白紙 + 白筆 → 紅筆。
+      // 覆蓋模式底下是投影片、沒有反色背景，不換色（白筆在深色投影片上正好用）。
       let tipColor = s.tipColor;
-      if (invert && tipColor.toLowerCase() === '#000000') tipColor = '#ffffff';
-      if (!invert && tipColor.toLowerCase() === '#ffffff') tipColor = '#000000';
+      if (s.docMode !== 'overlay') {
+        if (invert && tipColor.toLowerCase() === '#000000') tipColor = '#ffffff';
+        if (!invert && tipColor.toLowerCase() === '#ffffff') tipColor = '#ff3b30';
+      }
       return { ...s, invert, tipColor };
     });
   }, []);
@@ -196,25 +231,37 @@ export default function App() {
   // ---- 全域快捷鍵（主程序轉發；只註冊一次，處理函式放 ref 避免重複綁定）----
   const hotkeyRef = useRef<(action: string) => void>(() => undefined);
   hotkeyRef.current = (action: string) => {
-    if (action === 'next-page') goPage(1);
-    else if (action === 'prev-page') goPage(-1);
+    if (action === 'next-page') goPage(1, 'hotkey');
+    else if (action === 'prev-page') goPage(-1, 'hotkey');
     else if (action === 'undo') undo();
     else if (action === 'eraser') setTool((t) => (t === 'eraser' ? 'pen' : 'eraser'));
-    else if (action === 'collapse-toolbar')
-      setState((s) => ({ ...s, toolbarCollapsed: !s.toolbarCollapsed }));
+    else if (action === 'toggle-panel')
+      setState((s) => ({ ...s, panelCollapsed: !s.panelCollapsed }));
     else if (action === 'toggle-invert') toggleInvert();
   };
   useEffect(() => {
     window.inkboard.onHotkey((action) => hotkeyRef.current(action));
   }, []);
 
-  // ---- 方向鍵翻頁（InkBoard 視窗聚焦時；不註冊全域，避免搶其他程式的方向鍵）----
-  // →/↓/PageDown 下一頁，←/↑/PageUp 上一頁；覆蓋模式經 goPage 同步送鍵給 PowerPoint。
-  // 未聚焦時改用全域 Ctrl+Shift+→/←。
+  // ---- 方向鍵翻頁備援 ----
+  // 主力是主程序的全域方向鍵快捷鍵（書寫模式限定，見 main.ts）；視窗
+  // focusable:false，renderer 平常收不到 keydown。這裡保留備援給視窗
+  // 意外取得焦點的情況（例如 PDF/圖片模式），但必須擋住兩種回音，
+  // 否則就是舊版「頁數一直跳」的迴圈：
+  // 1. 自己送出的 PGDN/PGUP 若落回 InkBoard，1000ms 內忽略；
+  // 2. 長按自動重複（e.repeat）忽略；再加上 goPage 的 250ms 去抖動，
+  //    一次按鍵最多翻一頁。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       // 有修飾鍵時不處理，避免與 Ctrl+Shift+→/← 等全域快捷鍵重複觸發
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        (e.key === 'PageDown' || e.key === 'PageUp') &&
+        Date.now() - lastSendKeyAtRef.current < 1000
+      ) {
+        return; // 自己送給 PowerPoint 的鍵的回音，不是使用者按的
+      }
       // 焦點在輸入欄位（設定面板的選色、滑桿、下拉選單等）時不翻頁
       const t = e.target as HTMLElement | null;
       if (
@@ -228,10 +275,10 @@ export default function App() {
       }
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown') {
         e.preventDefault();
-        goPage(1);
+        goPage(1, 'key');
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
         e.preventDefault();
-        goPage(-1);
+        goPage(-1, 'key');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -290,45 +337,45 @@ export default function App() {
 
       {passThrough && <div className="mode-badge">穿透模式（Ctrl+Shift+D 回到書寫）</div>}
 
-      <div ref={toolbarWrapRef}>
-        <Toolbar
-          pos={state.toolbarPos}
-          collapsed={state.toolbarCollapsed}
-          passThrough={passThrough}
-          tool={tool}
-          tipColor={state.tipColor}
-          tailColor={state.tailColor}
-          width={state.width}
-          invert={state.invert}
-          docMode={docMode}
-          page={page}
-          pageCount={pageCount}
-          canUndo={(undoRef.current[pageKey]?.length ?? 0) > 0}
-          canRedo={(redoRef.current[pageKey]?.length ?? 0) > 0}
-          onMove={(pos) => patch({ toolbarPos: pos })}
-          onToggleCollapse={() => patch({ toolbarCollapsed: !state.toolbarCollapsed })}
-          onTogglePassThrough={togglePassThrough}
-          onSetTool={setTool}
-          onSwapColors={() =>
-            patch({ tipColor: state.tailColor, tailColor: state.tipColor })
-          }
-          onPrevPage={() => goPage(-1)}
-          onNextPage={() => goPage(1)}
-          onUndo={undo}
-          onRedo={redo}
-          onClearPage={() => setPageStrokes(pageKey, [])}
-          onOpenPdf={() => void openPdf()}
-          onOpenImages={() => void openImages()}
-          onBackToOverlay={() => patch({ docMode: 'overlay' as DocMode })}
-          onToggleInvert={toggleInvert}
-          onOpenSettings={() => setPanel(panel === 'settings' ? 'none' : 'settings')}
-          onOpenHelp={() => setPanel(panel === 'help' ? 'none' : 'help')}
-          onQuit={() => window.inkboard.quit()}
-        />
-      </div>
+      <SidePanel
+        ref={panelRef}
+        collapsed={state.panelCollapsed}
+        passThrough={passThrough}
+        tool={tool}
+        tipColor={state.tipColor}
+        tailColor={state.tailColor}
+        invert={state.invert}
+        docMode={docMode}
+        page={page}
+        pageCount={pageCount}
+        canUndo={(undoRef.current[pageKey]?.length ?? 0) > 0}
+        canRedo={(redoRef.current[pageKey]?.length ?? 0) > 0}
+        onToggleCollapse={() => patch({ panelCollapsed: !state.panelCollapsed })}
+        onTogglePassThrough={togglePassThrough}
+        onSetTool={setTool}
+        onPickPen={(color) => {
+          patch({ tipColor: color });
+          setTool('pen');
+        }}
+        onSwapColors={() =>
+          patch({ tipColor: state.tailColor, tailColor: state.tipColor })
+        }
+        onPrevPage={() => goPage(-1)}
+        onNextPage={() => goPage(1)}
+        onUndo={undo}
+        onRedo={redo}
+        onClearPage={() => setPageStrokes(pageKey, [])}
+        onOpenPdf={() => void openPdf()}
+        onOpenImages={() => void openImages()}
+        onBackToOverlay={() => patch({ docMode: 'overlay' as DocMode })}
+        onToggleInvert={toggleInvert}
+        onOpenSettings={() => setPanel(panel === 'settings' ? 'none' : 'settings')}
+        onOpenHelp={() => setPanel(panel === 'help' ? 'none' : 'help')}
+        onQuit={() => window.inkboard.quit()}
+      />
 
       {panel === 'settings' && (
-        <div className="panel" style={{ left: state.toolbarPos.x + 190, top: state.toolbarPos.y }}>
+        <div ref={sheetRef} className="panel sheet">
           <h3>設定</h3>
           <label>
             筆尖顏色
@@ -397,17 +444,15 @@ export default function App() {
       )}
 
       {panel === 'help' && (
-        <div className="panel" style={{ left: state.toolbarPos.x + 190, top: state.toolbarPos.y }}>
+        <div ref={sheetRef} className="panel sheet">
           <h3>說明與快捷鍵</h3>
           <ul className="help-list">
-            <li><b>Ctrl+Shift+D</b>：切換書寫 / 穿透模式</li>
-            <li><b>→ / ↓</b> 下一頁、<b>← / ↑</b> 上一頁（InkBoard 聚焦時；覆蓋模式會同步送 PageDown/PageUp 給 PowerPoint）</li>
-            <li><b>Ctrl+Shift+→ / ←</b>：全域版下一頁 / 上一頁（InkBoard 未聚焦時用）</li>
-            <li><b>Ctrl+Shift+Z</b>：復原</li>
-            <li><b>Ctrl+Shift+E</b>：板擦工具開關</li>
-            <li><b>Ctrl+Shift+T</b>：工具列縮成小圓圈 / 展開</li>
-            <li><b>Ctrl+Shift+B</b>：黑板反色開關</li>
-            <li>翻筆用筆尾書寫 = 筆尾顏色；硬體不支援時按住 Alt 或滑鼠右鍵拖曳</li>
+            <li><b>→ / ↓</b> 下一頁、<b>← / ↑</b> 上一頁（書寫模式；覆蓋模式會同步送 PageDown/PageUp 給 PowerPoint，墨跡跟著換頁）</li>
+            <li><b>Ctrl+Shift+D</b>：切換書寫 / 穿透模式。穿透時方向鍵還給 PowerPoint，可直接播動畫、翻頁</li>
+            <li><b>Ctrl+Shift+→ / ←</b>：全域版下一頁 / 上一頁（穿透模式也能翻，墨跡頁碼保持同步）</li>
+            <li><b>Ctrl+Shift+T</b>：右側面板收合到最右邊 / 展開（也可點右緣把手）</li>
+            <li><b>Ctrl+Shift+Z</b>：復原；<b>Ctrl+Shift+E</b>：板擦開關；<b>Ctrl+Shift+B</b>：黑板反色開關</li>
+            <li>面板上紅 / 橘 / 白三支預設筆一點就選；翻筆用筆尾書寫 = 筆尾顏色，硬體不支援時按住 Alt 或滑鼠右鍵拖曳</li>
             <li>手掌壓上畫面 = 板擦；墨跡依頁保存，翻回去還在，關掉重開也在</li>
           </ul>
           <button className="tool-btn" onClick={() => setPanel('none')}>
